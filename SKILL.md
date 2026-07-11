@@ -13,7 +13,7 @@ Create a safe, inspectable handoff. Preserve each Claude Session as a separate C
 
 Support local Claude Code data under `~/.claude/projects/*/*.jsonl`, project folders, and optional `~/.claude/skills`.
 
-Do not claim support for Claude Web or cloud-only sessions unless the user first exports or materializes them locally. Do not copy credentials, login state, environment files, private keys, browser storage, or runtime sockets.
+Do not claim support for Claude Web or cloud-only sessions unless the user first exports or materializes them locally. Exclude common credentials, login state, environment files, private keys, browser storage, and runtime sockets. Warn that filename and content filtering cannot prove a custom-named secret is absent; inspect the package before sharing it.
 
 ## Workflow
 
@@ -27,6 +27,7 @@ Do not claim support for Claude Web or cloud-only sessions unless the user first
 3. Report project and Session counts. Assign projects using each JSONL record's real `cwd`; never infer ownership only from the escaped storage directory name or prompt text.
    If one selected Session contains multiple `cwd` values, stop and ask the user to choose the correct target. Continue only with `--cwd-override SESSION_ID=PATH`.
 4. If the user did not say “all,” ask which projects or Session IDs to include. Preserve one Session as one handoff transcript.
+   Stop on malformed JSONL by default. Use `--allow-malformed` only after the user accepts that the transcript may be incomplete.
 5. Export to a new directory. Use `--copy-project-files` only for cross-machine transfer. Use `--copy-skills` only when requested.
 
    ```text
@@ -72,4 +73,4 @@ Read [references/acceptance.md](references/acceptance.md) before declaring succe
 | Combining several Sessions into one task | Create one task per Session |
 | Claiming exact native chat restoration | Call it a handoff |
 | Editing Codex databases to force sidebar visibility | Use the official project-open and task-creation entries |
-| Copying the whole Claude home | Export only selected JSONL, filtered project files, and requested skills |
+| Copying the whole Claude home | Export only selected Session transcripts, filtered project files, and requested skills |

@@ -25,7 +25,7 @@ def main() -> int:
     parser.add_argument("--session-id", action="append", default=[])
     parser.add_argument("--project-cwd", action="append", default=[])
     parser.add_argument("--cwd-override", action="append", default=[], metavar="SESSION_ID=PATH")
-    parser.add_argument("--force", action="store_true")
+    parser.add_argument("--allow-malformed", action="store_true")
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
     result = export_handoff(
@@ -33,10 +33,10 @@ def main() -> int:
         args.output,
         copy_project_files=args.copy_project_files,
         copy_skills=args.copy_skills,
-        force=args.force,
         session_ids=args.session_id,
         project_cwds=args.project_cwd,
         cwd_overrides=parse_overrides(args.cwd_override),
+        allow_malformed=args.allow_malformed,
     )
     if args.json:
         print(json.dumps(result, ensure_ascii=False, indent=2))

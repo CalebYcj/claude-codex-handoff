@@ -2,7 +2,7 @@
 
 把本机 Claude Code 的项目、Session 对话记录、关键上下文和可选 Skills 整理给 Codex，并在 Codex 左侧栏按项目创建可继续工作的独立任务。
 
-它不是云同步，也不会伪造 Codex 原生聊天历史。它做的是更可靠的 Handoff：保留 Claude 原始记录，让 Codex 知道每个项目做到了哪里、改过哪些文件、有哪些决定和下一步。
+它不是云同步，也不会伪造 Codex 原生聊天历史。它做的是更可靠的 Handoff：保留来源 Session ID 和可读的对话文本，让 Codex 知道每个项目做到了哪里、改过哪些文件、有哪些决定和下一步。
 
 ## 最简单的用法
 
@@ -21,7 +21,7 @@ Codex 会依次帮你：
 2. 按 JSONL 里的真实项目路径 `cwd` 整理项目，而不是只看文件夹名称。
 3. 让你选择全部内容、指定项目或指定 Session。
 4. 导出每条对话、项目 Key Context、可选项目文件和 Skills。
-5. 过滤 `.env`、登录信息、私钥、浏览器数据、`.git`、`node_modules` 等内容。
+5. 过滤常见的 `.env`、登录信息、私钥、浏览器数据、`.git`、`node_modules` 等内容。
 6. 在 Codex 中正式打开项目。
 7. 每条 Claude Session 对应创建一条独立 Codex 任务。
 8. 检查项目数量、任务数量、项目路径和敏感文件排除结果。
@@ -40,7 +40,7 @@ Codex 会依次帮你：
 
 - Codex 左侧栏出现两个项目。
 - 每个项目下出现两条独立任务。
-- 四条任务分别读取自己的 Claude JSONL 和项目文件。
+- 四条任务分别读取自己的 Claude JSONL 和项目文件；跨机器导出则使用生成的 transcript。
 - 一条“存储目录与实际项目路径容易混淆”的 Session，被正确按照 JSONL `cwd` 分组。
 - Codex 原有登录状态、项目和任务未被替换。
 
@@ -89,11 +89,13 @@ python scripts/export_claude_handoff.py --output ./claude-handoff --project-cwd 
 python scripts/export_claude_handoff.py --output ./claude-handoff --session-id "session-id" --cwd-override "session-id=/correct/project/path" --json
 ```
 
+如果 JSONL 存在损坏行，默认停止。只有确认可以接受不完整 transcript 时才使用 `--allow-malformed`。
+
 ## 安全设计
 
 默认不直接修改 Codex 的 SQLite、`session_index.jsonl` 或整个 `~/.codex`。项目必须通过 Codex Desktop 的正式打开入口注册，任务通过 Codex 的任务创建入口生成。
 
-项目文件复制时排除：
+项目文件复制时会排除常见敏感路径和私钥内容标记：
 
 - `auth.json`
 - `.env`、`.env.*`
@@ -101,6 +103,8 @@ python scripts/export_claude_handoff.py --output ./claude-handoff --session-id "
 - Cookies、Login Data、Local Storage、Session Storage
 - `.git`、`node_modules`、`.venv`、`venv`
 - socket、IPC、Singleton 运行文件
+
+自定义文件名或自定义格式中的密钥无法仅靠过滤器得到绝对保证。把迁移包发送给别人或上传公共平台之前，仍应检查其中内容。
 
 ## 安装
 
@@ -144,7 +148,7 @@ The workflow inventories `~/.claude/projects`, groups sessions by the JSONL `cwd
 
 - Local Claude Code sessions only; cloud-only or web sessions must first be exported or materialized locally.
 - Historical handoff, not native synchronization.
-- No transfer of authentication, environment files, private keys, browser storage, or runtime sockets.
+- Common authentication files, environment files, private keys, browser storage, and runtime sockets are filtered. Custom secret formats still require package review before sharing.
 - OS-specific paths and dependencies may need repair after a cross-machine move.
 - Claude skills may require compatibility review before Codex uses them.
 

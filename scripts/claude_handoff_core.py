@@ -19,13 +19,59 @@ FORBIDDEN_DIRS = {
     "__pycache__",
     "local storage",
     "session storage",
+    ".aws",
+    ".ssh",
+    ".gnupg",
+    ".azure",
+    ".kube",
 }
-FORBIDDEN_FILES = {"auth.json", "cookies", "login data"}
+FORBIDDEN_FILES = {
+    "auth.json",
+    "cookies",
+    "login data",
+    ".npmrc",
+    ".netrc",
+    ".pypirc",
+    ".yarnrc",
+    ".yarnrc.yml",
+    "credentials",
+    "credentials.json",
+    "secret.json",
+    "secrets.json",
+}
 PRIVATE_KEY_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
+PRIVATE_KEY_MARKERS = (b"-----BEGIN PRIVATE KEY-----", b"-----BEGIN RSA PRIVATE KEY-----", b"-----BEGIN OPENSSH PRIVATE KEY-----")
 
 
 def now_iso() -> str:
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def canonicalize_cwd(value: str) -> str:
+    return str(Path(value).expanduser().resolve(strict=False))
+
+
+def path_identity(value: str) -> str:
+    return os.path.normcase(os.path.normpath(canonicalize_cwd(value)))
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def safe_package_path(root: Path, relative: str) -> Path:
+    candidate = Path(relative)
+    if candidate.is_absolute():
+        raise ValueError(f"Package path must be relative: {relative}")
+    resolved_root = root.resolve()
+    resolved = (resolved_root / candidate).resolve()
+    if not resolved.is_relative_to(resolved_root):
+        raise ValueError(f"Package path escapes package root: {relative}")
+    return resolved
 
 
 def text_from_content(content: Any) -> str:
@@ -63,8 +109,10 @@ def read_session(path: Path) -> dict[str, Any]:
         if isinstance(row.get("sessionId"), str) and row["sessionId"].strip():
             session_id = row["sessionId"].strip()
         cwd = row.get("cwd")
-        if isinstance(cwd, str) and cwd.strip() and cwd not in cwd_values:
-            cwd_values.append(cwd)
+        if isinstance(cwd, str) and cwd.strip():
+            normalized_cwd = canonicalize_cwd(cwd)
+            if path_identity(normalized_cwd) not in {path_identity(item) for item in cwd_values}:
+                cwd_values.append(normalized_cwd)
         timestamp = row.get("timestamp")
         if isinstance(timestamp, str) and timestamp.strip():
             timestamps.append(timestamp)
@@ -108,6 +156,13 @@ def project_key(cwd: str | None) -> str:
     return f"{slug}-{digest}"
 
 
+def safe_session_filename(session_id: str) -> str:
+    slug = re.sub(r"[^a-zA-Z0-9._-]+", "-", session_id).strip("-.").lower()
+    slug = (slug[:40] or "session")
+    digest = hashlib.sha256(session_id.encode("utf-8")).hexdigest()[:12]
+    return f"{slug}-{digest}.md"
+
+
 def inspect_claude_home(claude_home: Path) -> dict[str, Any]:
     sessions: list[dict[str, Any]] = []
     projects_root = claude_home / "projects"
@@ -116,8 +171,10 @@ def inspect_claude_home(claude_home: Path) -> dict[str, Any]:
             sessions.append(read_session(path))
 
     grouped: dict[str, list[dict[str, Any]]] = {}
+    display_cwds: dict[str, str] = {}
     for session in sessions:
-        key = session["cwd"] or "<unknown>"
+        key = path_identity(session["cwd"]) if session["cwd"] else "<unknown>"
+        display_cwds.setdefault(key, session["cwd"] or "<unknown>")
         grouped.setdefault(key, []).append(session)
 
     projects = [
@@ -128,7 +185,8 @@ def inspect_claude_home(claude_home: Path) -> dict[str, Any]:
             "session_ids": [item["session_id"] for item in items],
             "path_exists": cwd != "<unknown>" and Path(cwd).is_dir(),
         }
-        for cwd, items in sorted(grouped.items())
+        for identity, items in sorted(grouped.items())
+        for cwd in [display_cwds[identity]]
     ]
     warnings: list[str] = []
     if not projects_root.is_dir():
@@ -155,11 +213,22 @@ def forbidden_name(name: str, is_dir: bool) -> bool:
         return lowered in FORBIDDEN_DIRS or lowered.startswith("singleton")
     if lowered in FORBIDDEN_FILES or lowered in PRIVATE_KEY_NAMES:
         return True
+    if lowered.startswith(("cookies", "login data", "service-account", "firebase-adminsdk")):
+        return True
     if lowered == ".env" or lowered.startswith(".env."):
         return True
     if lowered.startswith("singleton"):
         return True
     return lowered.endswith((".pem", ".key", ".p12", ".pfx", ".sock", ".socket", ".ipc"))
+
+
+def contains_private_key(path: Path) -> bool:
+    try:
+        with path.open("rb") as handle:
+            sample = handle.read(256 * 1024)
+    except OSError:
+        return True
+    return any(marker in sample for marker in PRIVATE_KEY_MARKERS)
 
 
 def copy_filtered_tree(source: Path, destination: Path) -> int:
@@ -176,7 +245,7 @@ def copy_filtered_tree(source: Path, destination: Path) -> int:
         target_root.mkdir(parents=True, exist_ok=True)
         for name in files:
             src = root_path / name
-            if forbidden_name(name, False) or src.is_symlink():
+            if forbidden_name(name, False) or src.is_symlink() or contains_private_key(src):
                 continue
             dst = target_root / name
             dst.parent.mkdir(parents=True, exist_ok=True)
@@ -208,15 +277,19 @@ def export_handoff(
     output: Path,
     copy_project_files: bool = False,
     copy_skills: bool = False,
-    force: bool = False,
     session_ids: list[str] | None = None,
     project_cwds: list[str] | None = None,
     cwd_overrides: dict[str, str] | None = None,
+    allow_malformed: bool = False,
 ) -> dict[str, Any]:
     inventory = inspect_claude_home(claude_home)
     selected_sessions = [dict(item) for item in inventory["sessions"]]
     if session_ids:
         wanted_ids = set(session_ids)
+        known_ids_all = {item["session_id"] for item in selected_sessions}
+        unknown_ids = sorted(wanted_ids - known_ids_all)
+        if unknown_ids:
+            raise ValueError(f"Unknown Claude Session ID: {', '.join(unknown_ids)}")
         selected_sessions = [item for item in selected_sessions if item["session_id"] in wanted_ids]
     overrides = cwd_overrides or {}
     known_ids = {item["session_id"] for item in selected_sessions}
@@ -226,7 +299,7 @@ def export_handoff(
     for item in selected_sessions:
         override = overrides.get(item["session_id"])
         if override:
-            item["cwd"] = override
+            item["cwd"] = canonicalize_cwd(override)
             item["cwd_override_applied"] = True
     unresolved = [
         item["session_id"]
@@ -238,17 +311,36 @@ def export_handoff(
             "Selected Session has multiple cwd values; provide --cwd-override SESSION_ID=PATH: "
             + ", ".join(unresolved)
         )
+    missing_cwd = [item["session_id"] for item in selected_sessions if not item["cwd"]]
+    if missing_cwd:
+        raise ValueError(
+            "Selected Session has no cwd; provide --cwd-override SESSION_ID=PATH: "
+            + ", ".join(missing_cwd)
+        )
+    malformed = [item["session_id"] for item in selected_sessions if item["malformed_lines"]]
+    if malformed and not allow_malformed:
+        raise ValueError(
+            "Selected Session contains malformed JSONL lines; inspect it or pass --allow-malformed: "
+            + ", ".join(malformed)
+        )
     if project_cwds:
-        wanted_cwds = {os.path.normcase(os.path.normpath(item)) for item in project_cwds}
+        wanted_cwds = {path_identity(item) for item in project_cwds}
+        known_cwds = {path_identity(item["cwd"]) for item in selected_sessions if item["cwd"]}
+        unknown_cwds = sorted(wanted_cwds - known_cwds)
+        if unknown_cwds:
+            raise ValueError(f"Unknown Claude project cwd: {', '.join(unknown_cwds)}")
         selected_sessions = [
             item
             for item in selected_sessions
-            if item["cwd"] and os.path.normcase(os.path.normpath(item["cwd"])) in wanted_cwds
+            if item["cwd"] and path_identity(item["cwd"]) in wanted_cwds
         ]
     inventory["sessions"] = selected_sessions
     grouped: dict[str, list[dict[str, Any]]] = {}
+    display_cwds: dict[str, str] = {}
     for item in selected_sessions:
-        grouped.setdefault(item["cwd"] or "<unknown>", []).append(item)
+        identity = path_identity(item["cwd"])
+        display_cwds.setdefault(identity, item["cwd"])
+        grouped.setdefault(identity, []).append(item)
     inventory["projects"] = [
         {
             "cwd": cwd,
@@ -257,7 +349,8 @@ def export_handoff(
             "session_ids": [item["session_id"] for item in items],
             "path_exists": cwd != "<unknown>" and Path(cwd).is_dir(),
         }
-        for cwd, items in sorted(grouped.items())
+        for identity, items in sorted(grouped.items())
+        for cwd in [display_cwds[identity]]
     ]
     inventory["counts"] = {
         "sessions": len(inventory["sessions"]),
@@ -265,10 +358,21 @@ def export_handoff(
     }
     if not inventory["sessions"]:
         raise RuntimeError("No Claude Code JSONL sessions matched the requested selection.")
-    if output.exists() and any(output.iterdir()) and not force:
-        raise FileExistsError(f"Output directory is not empty: {output}. Use --force to replace it.")
-    if output.exists() and force:
-        shutil.rmtree(output)
+    selected_ids = [item["session_id"] for item in inventory["sessions"]]
+    duplicate_selected_ids = sorted({item for item in selected_ids if selected_ids.count(item) > 1})
+    if duplicate_selected_ids:
+        raise ValueError(f"Duplicate Claude Session ID: {', '.join(duplicate_selected_ids)}")
+    output_resolved = output.resolve()
+    claude_home_resolved = claude_home.resolve()
+    if output_resolved == claude_home_resolved or output_resolved.is_relative_to(claude_home_resolved):
+        raise ValueError(f"Output directory cannot be inside Claude home: {output}")
+    if copy_project_files:
+        for item in inventory["projects"]:
+            source_resolved = Path(item["cwd"]).resolve()
+            if output_resolved == source_resolved or output_resolved.is_relative_to(source_resolved):
+                raise ValueError(f"Output directory cannot be inside a copied project: {output}")
+    if output.exists() and any(output.iterdir()):
+        raise FileExistsError(f"Output directory is not empty: {output}")
     output.mkdir(parents=True, exist_ok=True)
 
     manifest_projects: list[dict[str, Any]] = []
@@ -292,8 +396,8 @@ def export_handoff(
     for session in inventory["sessions"]:
         cwd = session["cwd"] or "<unknown>"
         project = project_map[cwd]
-        relative = Path(project["sessions_path"]) / f"{session['session_id']}.md"
-        target = output / relative
+        relative = Path(project["sessions_path"]) / safe_session_filename(session["session_id"])
+        target = safe_package_path(output, relative.as_posix())
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(transcript_markdown(session), encoding="utf-8", newline="\n")
         manifest_sessions.append(
@@ -303,10 +407,10 @@ def export_handoff(
                     "session_id",
                     "cwd",
                     "storage_project",
-                    "source_jsonl",
                     "started_at",
                     "updated_at",
                     "message_count",
+                    "malformed_lines",
                     "first_user",
                     "last_assistant",
                 )
@@ -314,6 +418,8 @@ def export_handoff(
             | {
                 "project_key": project["project_key"],
                 "transcript": relative.as_posix(),
+                "transcript_sha256": sha256_file(target),
+                "source_jsonl": Path(session["source_jsonl"]).relative_to(claude_home).as_posix(),
                 "cwd_override_applied": session.get("cwd_override_applied", False),
             }
         )
@@ -336,6 +442,7 @@ def export_handoff(
         "projects": manifest_projects,
         "sessions": manifest_sessions,
         "warnings": inventory["warnings"],
+        "allow_malformed": allow_malformed,
         "exclusions": [
             "auth.json",
             ".env and .env.*",
@@ -359,7 +466,7 @@ def export_handoff(
 def find_forbidden_paths(root: Path) -> list[str]:
     found: list[str] = []
     for path in root.rglob("*"):
-        if forbidden_name(path.name, path.is_dir()):
+        if forbidden_name(path.name, path.is_dir()) or (path.is_file() and contains_private_key(path)):
             found.append(path.relative_to(root).as_posix())
     return sorted(found)
 
@@ -371,20 +478,54 @@ def verify_handoff(root: Path) -> dict[str, Any]:
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     sessions = manifest.get("sessions", [])
     projects = manifest.get("projects", [])
-    missing_transcripts = [
-        item.get("transcript", "")
-        for item in sessions
-        if not (root / item.get("transcript", "")).is_file()
-    ]
+    contract_errors: list[str] = []
+    if manifest.get("schema_version") != SCHEMA_VERSION:
+        contract_errors.append("unsupported schema_version")
+    declared_counts = manifest.get("counts", {})
+    if declared_counts.get("sessions") != len(sessions):
+        contract_errors.append("session count does not match manifest")
+    if declared_counts.get("projects") != len(projects):
+        contract_errors.append("project count does not match manifest")
+    project_keys = [item.get("project_key") for item in projects]
+    if len(project_keys) != len(set(project_keys)):
+        contract_errors.append("duplicate project_key")
+    for project in projects:
+        for field in ("sessions_path", "files_path"):
+            relative = project.get(field)
+            if relative:
+                try:
+                    safe_package_path(root, relative)
+                except ValueError as error:
+                    contract_errors.append(str(error))
+    missing_transcripts: list[str] = []
+    checksum_errors: list[str] = []
+    for item in sessions:
+        relative = item.get("transcript", "")
+        try:
+            transcript = safe_package_path(root, relative)
+        except ValueError as error:
+            contract_errors.append(str(error))
+            continue
+        if not transcript.is_file():
+            missing_transcripts.append(relative)
+            continue
+        if item.get("transcript_sha256") != sha256_file(transcript):
+            checksum_errors.append(relative)
+        if item.get("project_key") not in project_keys:
+            contract_errors.append(f"unknown project_key for Session {item.get('session_id')}")
+        if item.get("malformed_lines", 0) and not manifest.get("allow_malformed", False):
+            contract_errors.append(f"malformed Session was not explicitly allowed: {item.get('session_id')}")
     ids = [item.get("session_id") for item in sessions]
     duplicate_ids = sorted({item for item in ids if ids.count(item) > 1})
     forbidden = find_forbidden_paths(root)
-    ready = bool(sessions) and not missing_transcripts and not duplicate_ids and not forbidden
+    ready = bool(sessions) and not missing_transcripts and not checksum_errors and not duplicate_ids and not forbidden and not contract_errors
     return {
         "schema_version": manifest.get("schema_version"),
         "counts": {"sessions": len(sessions), "projects": len(projects)},
         "missing_transcripts": missing_transcripts,
         "duplicate_session_ids": duplicate_ids,
+        "checksum_errors": checksum_errors,
+        "contract_errors": contract_errors,
         "forbidden_files": {"total": len(forbidden), "paths": forbidden},
         "ready_for_codex_handoff": ready,
     }

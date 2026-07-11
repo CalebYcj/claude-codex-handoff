@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -238,6 +239,260 @@ class HandoffScriptsTest(unittest.TestCase):
             "--json",
         )
         self.assertEqual(resolved["sessions"][0]["cwd"], str(self.project_b))
+
+    def test_refuses_nonempty_output_and_output_inside_copied_project(self) -> None:
+        nonempty = self.root / "nonempty"
+        nonempty.mkdir()
+        marker = nonempty / "keep.txt"
+        marker.write_text("keep", encoding="utf-8")
+        failed = subprocess.run(
+            [sys.executable, str(EXPORT), "--claude-home", str(self.claude_home), "--output", str(nonempty)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertEqual(marker.read_text(encoding="utf-8"), "keep")
+
+        nested = self.project_a / "claude-handoff"
+        nested_failed = subprocess.run(
+            [
+                sys.executable,
+                str(EXPORT),
+                "--claude-home",
+                str(self.claude_home),
+                "--output",
+                str(nested),
+                "--project-cwd",
+                str(self.project_a),
+                "--copy-project-files",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(nested_failed.returncode, 0)
+        self.assertIn("inside", nested_failed.stderr.lower())
+
+    def test_untrusted_session_id_cannot_escape_package(self) -> None:
+        hostile = self.claude_home / "projects" / "hostile" / "hostile.jsonl"
+        write_session(hostile, self.project_a, "../../outside", "Hello", "World")
+        output = self.root / "hostile-output"
+        result = self.run_json(
+            str(EXPORT),
+            "--claude-home",
+            str(self.claude_home),
+            "--output",
+            str(output),
+            "--session-id",
+            "../../outside",
+            "--json",
+        )
+        transcript = output / result["sessions"][0]["transcript"]
+        self.assertTrue(transcript.is_file())
+        self.assertTrue(transcript.resolve().is_relative_to(output.resolve()))
+        self.assertFalse((self.root / "outside.md").exists())
+
+    def test_filters_common_credential_paths_and_private_key_content(self) -> None:
+        (self.project_a / ".npmrc").write_text("//registry/:_authToken=secret", encoding="utf-8")
+        (self.project_a / ".netrc").write_text("machine example login x password y", encoding="utf-8")
+        aws = self.project_a / ".aws"
+        aws.mkdir()
+        (aws / "credentials").write_text("secret", encoding="utf-8")
+        (self.project_a / "custom-secret.txt").write_text(
+            "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----",
+            encoding="utf-8",
+        )
+        output = self.root / "credential-output"
+        result = self.run_json(
+            str(EXPORT),
+            "--claude-home",
+            str(self.claude_home),
+            "--output",
+            str(output),
+            "--project-cwd",
+            str(self.project_a),
+            "--copy-project-files",
+            "--json",
+        )
+        files_root = output / result["projects"][0]["files_path"]
+        self.assertFalse((files_root / ".npmrc").exists())
+        self.assertFalse((files_root / ".netrc").exists())
+        self.assertFalse((files_root / ".aws").exists())
+        self.assertFalse((files_root / "custom-secret.txt").exists())
+
+    def test_missing_cwd_and_malformed_jsonl_require_explicit_override(self) -> None:
+        missing = self.claude_home / "projects" / "missing" / "missing.jsonl"
+        missing.parent.mkdir(parents=True)
+        missing.write_text(
+            json.dumps({"sessionId": "missing", "message": {"role": "user", "content": "Hello"}}) + "\n",
+            encoding="utf-8",
+        )
+        failed_missing = subprocess.run(
+            [
+                sys.executable,
+                str(EXPORT),
+                "--claude-home",
+                str(self.claude_home),
+                "--output",
+                str(self.root / "missing-failed"),
+                "--session-id",
+                "missing",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(failed_missing.returncode, 0)
+        self.assertIn("cwd", failed_missing.stderr.lower())
+
+        recovered = self.run_json(
+            str(EXPORT),
+            "--claude-home",
+            str(self.claude_home),
+            "--output",
+            str(self.root / "missing-recovered"),
+            "--session-id",
+            "missing",
+            "--cwd-override",
+            f"missing={self.project_b}",
+            "--json",
+        )
+        self.assertEqual(recovered["sessions"][0]["cwd"], str(self.project_b.resolve()))
+
+        malformed = self.claude_home / "projects" / "broken" / "broken.jsonl"
+        malformed.parent.mkdir(parents=True)
+        malformed.write_text(
+            json.dumps({"sessionId": "broken", "cwd": str(self.project_a), "message": {"role": "user", "content": "ok"}})
+            + "\n{broken json\n",
+            encoding="utf-8",
+        )
+        failed_malformed = subprocess.run(
+            [
+                sys.executable,
+                str(EXPORT),
+                "--claude-home",
+                str(self.claude_home),
+                "--output",
+                str(self.root / "malformed-failed"),
+                "--session-id",
+                "broken",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(failed_malformed.returncode, 0)
+        allowed = self.run_json(
+            str(EXPORT),
+            "--claude-home",
+            str(self.claude_home),
+            "--output",
+            str(self.root / "malformed-allowed"),
+            "--session-id",
+            "broken",
+            "--allow-malformed",
+            "--json",
+        )
+        self.assertEqual(allowed["sessions"][0]["malformed_lines"], 1)
+
+    def test_unknown_selection_fails_and_equivalent_cwd_paths_are_grouped(self) -> None:
+        unknown = subprocess.run(
+            [
+                sys.executable,
+                str(EXPORT),
+                "--claude-home",
+                str(self.claude_home),
+                "--output",
+                str(self.root / "unknown"),
+                "--session-id",
+                "session-one",
+                "--session-id",
+                "typo",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertIn("typo", unknown.stderr)
+
+        unknown_project = subprocess.run(
+            [
+                sys.executable,
+                str(EXPORT),
+                "--claude-home",
+                str(self.claude_home),
+                "--output",
+                str(self.root / "unknown-project"),
+                "--project-cwd",
+                str(self.root / "does-not-exist"),
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(unknown_project.returncode, 0)
+
+        write_session(
+            self.claude_home / "projects" / "equivalent" / "equivalent.jsonl",
+            Path(str(self.project_a) + os.sep),
+            "equivalent",
+            "Same project",
+            "Same cwd",
+        )
+        inventory = self.run_json(str(INSPECT), "--claude-home", str(self.claude_home), "--json")
+        self.assertEqual(inventory["counts"]["projects"], 2)
+
+    def test_verifier_rejects_tampered_manifest_and_transcript(self) -> None:
+        output = self.root / "tamper"
+        self.run_json(
+            str(EXPORT),
+            "--claude-home",
+            str(self.claude_home),
+            "--output",
+            str(output),
+            "--session-id",
+            "session-one",
+            "--json",
+        )
+        manifest_path = output / "manifest.json"
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        manifest["schema_version"] = 999
+        manifest["counts"]["sessions"] = 99
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        completed = subprocess.run(
+            [sys.executable, str(VERIFY), str(output), "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(completed.returncode, 0)
+        verification = json.loads(completed.stdout)
+        self.assertFalse(verification["ready_for_codex_handoff"])
+        self.assertTrue(verification["contract_errors"])
+
+        clean_output = self.root / "tamper-transcript"
+        clean_manifest = self.run_json(
+            str(EXPORT),
+            "--claude-home",
+            str(self.claude_home),
+            "--output",
+            str(clean_output),
+            "--session-id",
+            "session-one",
+            "--json",
+        )
+        transcript = clean_output / clean_manifest["sessions"][0]["transcript"]
+        transcript.write_text("tampered\n", encoding="utf-8")
+        checksum_failed = subprocess.run(
+            [sys.executable, str(VERIFY), str(clean_output), "--json"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(checksum_failed.returncode, 0)
+        self.assertTrue(json.loads(checksum_failed.stdout)["checksum_errors"])
 
 
 if __name__ == "__main__":
