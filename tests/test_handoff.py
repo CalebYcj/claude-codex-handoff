@@ -297,6 +297,7 @@ class HandoffScriptsTest(unittest.TestCase):
         (self.project_a / ".npmrc").write_text("//registry/:_authToken=secret", encoding="utf-8")
         (self.project_a / ".netrc").write_text("machine example login x password y", encoding="utf-8")
         (self.project_a / ".envrc").write_text("export TOKEN=secret", encoding="utf-8")
+        (self.project_a / ".git-credentials").write_text("https://user:token@example.com", encoding="utf-8")
         aws = self.project_a / ".aws"
         aws.mkdir()
         (aws / "credentials").write_text("secret", encoding="utf-8")
@@ -315,6 +316,10 @@ class HandoffScriptsTest(unittest.TestCase):
             "-----BEGIN ENCRYPTED PRIVATE KEY-----\nsecret\n-----END ENCRYPTED PRIVATE KEY-----",
             encoding="utf-8",
         )
+        (self.project_a / "putty-secret.ppk").write_text(
+            "PuTTY-User-Key-File-3: ssh-rsa\nEncryption: none\nPrivate-Lines: 1\nsecret",
+            encoding="utf-8",
+        )
         output = self.root / "credential-output"
         result = self.run_json(
             str(EXPORT),
@@ -331,11 +336,13 @@ class HandoffScriptsTest(unittest.TestCase):
         self.assertFalse((files_root / ".npmrc").exists())
         self.assertFalse((files_root / ".netrc").exists())
         self.assertFalse((files_root / ".envrc").exists())
+        self.assertFalse((files_root / ".git-credentials").exists())
         self.assertFalse((files_root / ".aws").exists())
         self.assertFalse((files_root / ".docker").exists())
         self.assertFalse((files_root / "custom-secret.txt").exists())
         self.assertFalse((files_root / "ec-secret.txt").exists())
         self.assertFalse((files_root / "encrypted-secret.txt").exists())
+        self.assertFalse((files_root / "putty-secret.ppk").exists())
 
     def test_copy_project_files_requires_existing_source_directory(self) -> None:
         missing_project = self.root / "missing-project"

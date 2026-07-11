@@ -101,6 +101,7 @@ python scripts/export_claude_handoff.py --output ./claude-handoff --session-id "
 - `auth.json`
 - `.env`、`.env.*`
 - 私钥和证书密钥
+- OpenSSH/PEM/PKCS/PuTTY 私钥及 `.git-credentials` 等常见凭据
 - Cookies、Login Data、Local Storage、Session Storage
 - `.git`、`node_modules`、`.venv`、`venv`
 - socket、IPC、Singleton 运行文件

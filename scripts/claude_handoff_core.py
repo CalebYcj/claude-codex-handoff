@@ -37,6 +37,7 @@ FORBIDDEN_FILES = {
     ".yarnrc",
     ".yarnrc.yml",
     ".envrc",
+    ".git-credentials",
     "credentials",
     "credentials.json",
     "secret.json",
@@ -248,7 +249,7 @@ def forbidden_name(name: str, is_dir: bool) -> bool:
         return True
     if lowered.startswith("singleton"):
         return True
-    return lowered.endswith((".pem", ".key", ".p12", ".pfx", ".sock", ".socket", ".ipc"))
+    return lowered.endswith((".pem", ".key", ".ppk", ".p12", ".pfx", ".sock", ".socket", ".ipc"))
 
 
 def contains_private_key(path: Path) -> bool:
@@ -258,7 +259,7 @@ def contains_private_key(path: Path) -> bool:
     except OSError:
         return True
     upper = sample.upper()
-    return b"-----BEGIN " in upper and b"PRIVATE KEY" in upper
+    return (b"-----BEGIN " in upper and b"PRIVATE KEY" in upper) or b"PUTTY-USER-KEY-FILE-" in upper
 
 
 def copy_filtered_tree(source: Path, destination: Path) -> int:
