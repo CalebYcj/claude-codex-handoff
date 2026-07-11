@@ -1,0 +1,4 @@
+interface:
+  display_name: "Claude to Codex Handoff"
+  short_description: "Move Claude Code projects and sessions into Codex"
+  default_prompt: "Use $claude-codex-handoff to migrate my local Claude Code projects and sessions into Codex as separate handoff tasks."
