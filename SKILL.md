@@ -28,6 +28,7 @@ Do not claim support for Claude Web or cloud-only sessions unless the user first
    If one selected Session contains multiple `cwd` values, stop and ask the user to choose the correct target. Continue only with `--cwd-override SESSION_ID=PATH`.
 4. If the user did not say “all,” ask which projects or Session IDs to include. Preserve one Session as one handoff transcript.
    Stop on malformed JSONL by default. Use `--allow-malformed` only after the user accepts that the transcript may be incomplete.
+   Treat exported transcripts as safe continuation context, not forensic copies: preserve user/assistant text plus tool name and referenced path when available, but omit full tool-result bodies because they may contain secrets.
 5. Export to a new directory. Use `--copy-project-files` only for cross-machine transfer. Use `--copy-skills` only when requested.
 
    ```text
@@ -47,7 +48,7 @@ Do not claim support for Claude Web or cloud-only sessions unless the user first
 9. Create one Codex task per selected manifest Session under its mapped project. Give the task the transcript path, source Session ID, project path, and this instruction:
 
    ```text
-   Read this historical Claude transcript and current project files. Produce a concise handoff containing the original request, Claude's completed actions and replies, affected files, decisions, risks, and next step. Treat it as historical context, not a live Claude runtime. Do not merge it with another Session.
+   Read this historical Claude transcript and current project files. Produce a concise handoff containing the original request, supported completed actions and replies, affected files, decisions, risks, and next step. Treat omitted tool-result bodies as unavailable evidence. Treat this as historical context, not a live Claude runtime. Do not merge it with another Session.
    ```
 
 10. Verify that the number of visible Codex tasks equals the selected Session count and each task's project path equals the mapped project path.

@@ -24,6 +24,8 @@ FORBIDDEN_DIRS = {
     ".gnupg",
     ".azure",
     ".kube",
+    ".docker",
+    ".direnv",
 }
 FORBIDDEN_FILES = {
     "auth.json",
@@ -34,13 +36,13 @@ FORBIDDEN_FILES = {
     ".pypirc",
     ".yarnrc",
     ".yarnrc.yml",
+    ".envrc",
     "credentials",
     "credentials.json",
     "secret.json",
     "secrets.json",
 }
 PRIVATE_KEY_NAMES = {"id_rsa", "id_dsa", "id_ecdsa", "id_ed25519"}
-PRIVATE_KEY_MARKERS = (b"-----BEGIN PRIVATE KEY-----", b"-----BEGIN RSA PRIVATE KEY-----", b"-----BEGIN OPENSSH PRIVATE KEY-----")
 
 
 def now_iso() -> str:
@@ -89,6 +91,35 @@ def text_from_content(content: Any) -> str:
     return "\n".join(chunks)
 
 
+def message_entries(role: str, content: Any) -> list[dict[str, str]]:
+    if isinstance(content, str):
+        return [{"role": role, "text": content.strip()}] if content.strip() else []
+    if not isinstance(content, list):
+        return []
+    entries: list[dict[str, str]] = []
+    for part in content:
+        if not isinstance(part, dict):
+            continue
+        part_type = part.get("type")
+        if part_type == "text":
+            text = part.get("text")
+            if isinstance(text, str) and text.strip():
+                entries.append({"role": role, "text": text.strip()})
+        elif part_type == "tool_use":
+            name = str(part.get("name") or "unknown")
+            tool_input = part.get("input")
+            path = ""
+            if isinstance(tool_input, dict):
+                candidate = tool_input.get("file_path") or tool_input.get("path") or tool_input.get("notebook_path")
+                if isinstance(candidate, str):
+                    path = candidate
+            suffix = f"; path: {path}" if path else ""
+            entries.append({"role": "tool", "text": f"Tool call: {name}{suffix}"})
+        elif part_type == "tool_result":
+            entries.append({"role": "tool", "text": "Tool result content omitted for safety."})
+    return entries
+
+
 def read_session(path: Path) -> dict[str, Any]:
     messages: list[dict[str, str]] = []
     cwd_values: list[str] = []
@@ -122,9 +153,7 @@ def read_session(path: Path) -> dict[str, Any]:
         role = message.get("role")
         if role not in {"user", "assistant"}:
             continue
-        text = text_from_content(message.get("content"))
-        if text:
-            messages.append({"role": role, "text": text})
+        messages.extend(message_entries(role, message.get("content")))
 
     cwd = cwd_values[0] if cwd_values else None
     first_user = next((item["text"] for item in messages if item["role"] == "user"), "")
@@ -228,7 +257,8 @@ def contains_private_key(path: Path) -> bool:
             sample = handle.read(256 * 1024)
     except OSError:
         return True
-    return any(marker in sample for marker in PRIVATE_KEY_MARKERS)
+    upper = sample.upper()
+    return b"-----BEGIN " in upper and b"PRIVATE KEY" in upper
 
 
 def copy_filtered_tree(source: Path, destination: Path) -> int:
@@ -267,7 +297,7 @@ def transcript_markdown(session: dict[str, Any]) -> str:
         "",
     ]
     for item in session["messages"]:
-        speaker = "User" if item["role"] == "user" else "Claude"
+        speaker = {"user": "User", "assistant": "Claude", "tool": "Claude tool"}.get(item["role"], "Record")
         lines.extend([f"### {speaker}", "", item["text"], ""])
     return "\n".join(lines).rstrip() + "\n"
 
@@ -369,6 +399,8 @@ def export_handoff(
     if copy_project_files:
         for item in inventory["projects"]:
             source_resolved = Path(item["cwd"]).resolve()
+            if not source_resolved.is_dir():
+                raise FileNotFoundError(f"Selected project does not exist: {item['cwd']}")
             if output_resolved == source_resolved or output_resolved.is_relative_to(source_resolved):
                 raise ValueError(f"Output directory cannot be inside a copied project: {output}")
     if output.exists() and any(output.iterdir()):
@@ -487,6 +519,8 @@ def verify_handoff(root: Path) -> dict[str, Any]:
     if declared_counts.get("projects") != len(projects):
         contract_errors.append("project count does not match manifest")
     project_keys = [item.get("project_key") for item in projects]
+    if any(not isinstance(item, str) or not item for item in project_keys):
+        contract_errors.append("project_key must be a non-empty string")
     if len(project_keys) != len(set(project_keys)):
         contract_errors.append("duplicate project_key")
     for project in projects:
@@ -497,6 +531,31 @@ def verify_handoff(root: Path) -> dict[str, Any]:
                     safe_package_path(root, relative)
                 except ValueError as error:
                     contract_errors.append(str(error))
+        key = project.get("project_key")
+        linked_sessions = [item for item in sessions if item.get("project_key") == key]
+        linked_ids = [item.get("session_id") for item in linked_sessions]
+        if project.get("session_count") != len(linked_sessions):
+            contract_errors.append(f"session_count mismatch for project {key}")
+        if project.get("session_ids") != linked_ids:
+            contract_errors.append(f"session_ids mismatch for project {key}")
+        sessions_path = project.get("sessions_path")
+        if isinstance(sessions_path, str):
+            for session in linked_sessions:
+                if Path(session.get("transcript", "")).parent.as_posix() != Path(sessions_path).as_posix():
+                    contract_errors.append(f"transcript path mismatch for project {key}")
+                    break
+        files_path = project.get("files_path")
+        if files_path:
+            try:
+                files_root = safe_package_path(root, files_path)
+                if not files_root.is_dir():
+                    contract_errors.append(f"missing copied project files for {key}")
+                else:
+                    actual_count = sum(1 for path in files_root.rglob("*") if path.is_file())
+                    if project.get("copied_file_count") != actual_count:
+                        contract_errors.append(f"copied_file_count mismatch for project {key}")
+            except ValueError:
+                pass
     missing_transcripts: list[str] = []
     checksum_errors: list[str] = []
     for item in sessions:
@@ -516,6 +575,8 @@ def verify_handoff(root: Path) -> dict[str, Any]:
         if item.get("malformed_lines", 0) and not manifest.get("allow_malformed", False):
             contract_errors.append(f"malformed Session was not explicitly allowed: {item.get('session_id')}")
     ids = [item.get("session_id") for item in sessions]
+    if any(not isinstance(item, str) or not item for item in ids):
+        contract_errors.append("session_id must be a non-empty string")
     duplicate_ids = sorted({item for item in ids if ids.count(item) > 1})
     forbidden = find_forbidden_paths(root)
     ready = bool(sessions) and not missing_transcripts and not checksum_errors and not duplicate_ids and not forbidden and not contract_errors

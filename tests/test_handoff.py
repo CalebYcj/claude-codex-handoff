@@ -296,11 +296,23 @@ class HandoffScriptsTest(unittest.TestCase):
     def test_filters_common_credential_paths_and_private_key_content(self) -> None:
         (self.project_a / ".npmrc").write_text("//registry/:_authToken=secret", encoding="utf-8")
         (self.project_a / ".netrc").write_text("machine example login x password y", encoding="utf-8")
+        (self.project_a / ".envrc").write_text("export TOKEN=secret", encoding="utf-8")
         aws = self.project_a / ".aws"
         aws.mkdir()
         (aws / "credentials").write_text("secret", encoding="utf-8")
+        docker = self.project_a / ".docker"
+        docker.mkdir()
+        (docker / "config.json").write_text('{"auths":{"example":{"auth":"secret"}}}', encoding="utf-8")
         (self.project_a / "custom-secret.txt").write_text(
             "-----BEGIN PRIVATE KEY-----\nsecret\n-----END PRIVATE KEY-----",
+            encoding="utf-8",
+        )
+        (self.project_a / "ec-secret.txt").write_text(
+            "-----BEGIN EC PRIVATE KEY-----\nsecret\n-----END EC PRIVATE KEY-----",
+            encoding="utf-8",
+        )
+        (self.project_a / "encrypted-secret.txt").write_text(
+            "-----BEGIN ENCRYPTED PRIVATE KEY-----\nsecret\n-----END ENCRYPTED PRIVATE KEY-----",
             encoding="utf-8",
         )
         output = self.root / "credential-output"
@@ -318,8 +330,79 @@ class HandoffScriptsTest(unittest.TestCase):
         files_root = output / result["projects"][0]["files_path"]
         self.assertFalse((files_root / ".npmrc").exists())
         self.assertFalse((files_root / ".netrc").exists())
+        self.assertFalse((files_root / ".envrc").exists())
         self.assertFalse((files_root / ".aws").exists())
+        self.assertFalse((files_root / ".docker").exists())
         self.assertFalse((files_root / "custom-secret.txt").exists())
+        self.assertFalse((files_root / "ec-secret.txt").exists())
+        self.assertFalse((files_root / "encrypted-secret.txt").exists())
+
+    def test_copy_project_files_requires_existing_source_directory(self) -> None:
+        missing_project = self.root / "missing-project"
+        write_session(
+            self.claude_home / "projects" / "missing-project" / "missing-project.jsonl",
+            missing_project,
+            "missing-project",
+            "Use missing project",
+            "Done",
+        )
+        failed = subprocess.run(
+            [
+                sys.executable,
+                str(EXPORT),
+                "--claude-home",
+                str(self.claude_home),
+                "--output",
+                str(self.root / "missing-project-output"),
+                "--session-id",
+                "missing-project",
+                "--copy-project-files",
+            ],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+        )
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("does not exist", failed.stderr.lower())
+
+    def test_transcript_preserves_safe_tool_summary_without_full_result(self) -> None:
+        tool_session = self.claude_home / "projects" / "tools" / "tools.jsonl"
+        tool_session.parent.mkdir(parents=True)
+        rows = [
+            {
+                "sessionId": "tools",
+                "cwd": str(self.project_a),
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "tool_use", "name": "Write", "input": {"file_path": "README.md", "content": "secret body"}}],
+                },
+            },
+            {
+                "sessionId": "tools",
+                "cwd": str(self.project_a),
+                "message": {
+                    "role": "user",
+                    "content": [{"type": "tool_result", "content": "token=must-not-be-copied"}],
+                },
+            },
+        ]
+        tool_session.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+        output = self.root / "tools-output"
+        result = self.run_json(
+            str(EXPORT),
+            "--claude-home",
+            str(self.claude_home),
+            "--output",
+            str(output),
+            "--session-id",
+            "tools",
+            "--json",
+        )
+        transcript = (output / result["sessions"][0]["transcript"]).read_text(encoding="utf-8")
+        self.assertIn("Tool call: Write", transcript)
+        self.assertIn("README.md", transcript)
+        self.assertIn("Tool result content omitted", transcript)
+        self.assertNotIn("must-not-be-copied", transcript)
 
     def test_missing_cwd_and_malformed_jsonl_require_explicit_override(self) -> None:
         missing = self.claude_home / "projects" / "missing" / "missing.jsonl"
@@ -460,6 +543,8 @@ class HandoffScriptsTest(unittest.TestCase):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["schema_version"] = 999
         manifest["counts"]["sessions"] = 99
+        manifest["projects"][0]["session_count"] = 99
+        manifest["projects"][0]["session_ids"] = ["wrong"]
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
         completed = subprocess.run(
             [sys.executable, str(VERIFY), str(output), "--json"],

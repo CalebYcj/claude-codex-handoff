@@ -59,6 +59,7 @@ Python 脚本只使用标准库，可在 Windows 和 macOS 运行；当前公开
 ## 做不到什么
 
 - 不能把 Claude 的聊天气泡 1:1 变成 Codex 原生聊天气泡。
+- 导出的 transcript 保留用户/Claude 文本，以及可识别的工具名和文件路径；完整工具结果可能包含密钥，因此默认不写入迁移包。
 - 不能继续运行当时的 Claude 模型、思考状态或工具进程。
 - 不能直接读取 Claude 网页端或云端独有的历史；必须先让数据落到本地或完成官方导出。
 - 不能保证 Windows 与 macOS 的绝对路径、依赖和环境完全相同。
@@ -148,6 +149,7 @@ The workflow inventories `~/.claude/projects`, groups sessions by the JSONL `cwd
 
 - Local Claude Code sessions only; cloud-only or web sessions must first be exported or materialized locally.
 - Historical handoff, not native synchronization.
+- Exported transcripts keep user/assistant text and safe tool/path summaries, but omit full tool-result bodies that may contain secrets.
 - Common authentication files, environment files, private keys, browser storage, and runtime sockets are filtered. Custom secret formats still require package review before sharing.
 - OS-specific paths and dependencies may need repair after a cross-machine move.
 - Claude skills may require compatibility review before Codex uses them.
