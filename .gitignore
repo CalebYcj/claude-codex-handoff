@@ -1,5 +1,6 @@
 __pycache__/
 *.py[cod]
+.worktrees/
 .pytest_cache/
 .DS_Store
 claude-handoff/
