@@ -1,77 +1,76 @@
 ---
 name: claude-codex-handoff
-description: Use when moving local Claude Code projects, JSONL sessions, project context, or Claude skills into Codex, especially when multiple sessions must remain separate, projects must be mapped by cwd, or work must continue on another computer without pretending to provide native chat sync.
+description: Use when a user wants Codex to take over local Claude Code projects, JSONL sessions, project context, or Claude skills on the same computer while preserving separate sessions and existing Codex state.
 ---
 
-# Claude to Codex Handoff
+# Claude Code to Codex Handoff
 
-## Core principle
+## Goal
 
-Create a safe, inspectable handoff. Preserve each Claude Session as a separate Codex task under the correct project. Do not claim native synchronization or rewrite Codex SQLite/session indexes.
+Create an inspectable same-computer handoff. Keep every selected Claude Session as a separate Codex task under the project identified by its real JSONL `cwd`. Never claim native chat synchronization.
 
-## Scope
+## Start help
 
-Support local Claude Code data under `~/.claude/projects/*/*.jsonl`, project folders, and optional `~/.claude/skills`.
+Always begin by offering these two routes:
 
-Do not claim support for Claude Web or cloud-only sessions unless the user first exports or materializes them locally. Exclude common credentials, login state, environment files, private keys, browser storage, and runtime sockets. Warn that filename and content filtering cannot prove a custom-named secret is absent; inspect the package before sharing it.
+1. **Automatic handoff (recommended):** inspect local Claude Code data read-only, show the project and Session inventory, wait for the user to select, then complete the handoff.
+2. **Claude-assisted handoff (fallback):** when local history cannot be found or mapped confidently, generate a prompt for Claude Code and continue after the user returns Claude's path report.
 
-## Workflow
+Do not require Claude CLI, GUI automation, or another Claude call for Automatic handoff. Do not export or create tasks before the user selects projects or Sessions.
 
-1. Confirm the source has local Claude Code JSONL files and Python 3.
-2. Run:
+## Automatic handoff
 
-   ```text
-   python scripts/inspect_claude_sessions.py --json
-   ```
-
-3. Report project and Session counts. Assign projects using each JSONL record's real `cwd`; never infer ownership only from the escaped storage directory name or prompt text.
-   If one selected Session contains multiple `cwd` values, stop and ask the user to choose the correct target. Continue only with `--cwd-override SESSION_ID=PATH`.
-4. If the user did not say “all,” ask which projects or Session IDs to include. Preserve one Session as one handoff transcript.
-   Stop on malformed JSONL by default. Use `--allow-malformed` only after the user accepts that the transcript may be incomplete.
-   Treat exported transcripts as safe continuation context, not forensic copies: preserve user/assistant text plus tool name and referenced path when available, but omit full tool-result bodies because they may contain secrets.
-5. Export to a new directory. Use `--copy-project-files` only for cross-machine transfer. Use `--copy-skills` only when requested.
+1. Confirm this is the same computer and local Claude Code data exists under `~/.claude/projects`.
+2. Run `python scripts/inspect_claude_sessions.py --json`.
+3. Report projects and Sessions grouped by each JSONL's real `cwd`. Never infer ownership only from the escaped storage directory or prompt text.
+4. Ask the user to select projects or Session IDs. “All” is valid only when the user says it explicitly.
+5. Export the selection to a new directory:
 
    ```text
-   python scripts/export_claude_handoff.py --output <dir> --copy-project-files --copy-skills --json
+   python scripts/export_claude_handoff.py --output <dir> --json
    ```
 
-   Add repeatable `--project-cwd <path>` or `--session-id <id>` filters when selecting content.
-6. Verify before transfer:
+   Add repeatable `--project-cwd <path>` or `--session-id <id>` filters. Project files and skills are opt-in through `--copy-project-files` and `--copy-skills`.
+6. Verify with `python scripts/verify_claude_handoff.py <dir> --json`. Stop if `ready_for_codex_handoff` is false or `forbidden_files.total` is not zero.
+7. Continue with **Create Codex projects and tasks**.
+
+## Claude-assisted handoff
+
+Generate a prompt adapted to the user's request using this minimum contract:
+
+```text
+Please inspect the local Claude Code project and session history relevant to this work.
+Do not modify or copy any files. Return only:
+- the absolute project directory (cwd)
+- each relevant Session ID
+- the absolute path to each local Session JSONL file
+- any project files Codex should read first
+If you cannot verify an item, mark it unknown instead of guessing.
+```
+
+Ask the user to paste it into local Claude Code and return Claude's reply. Validate every returned path locally. Reject missing, unreadable, remote-only, or out-of-scope paths. Show the resulting inventory and wait for the user to select before exporting. Then use the same exporter and verifier as Automatic handoff.
+
+## Create Codex projects and tasks
+
+1. Map every selected Session to an existing local project folder.
+2. Register/open each project through Codex Desktop's official project entry; see [references/project-registration.md](references/project-registration.md).
+3. Create one Codex task per selected Session. Give it the transcript path, source Session ID, project path, and this instruction:
 
    ```text
-   python scripts/verify_claude_handoff.py <dir> --json
+   Read this historical Claude transcript and the current project files. Summarize the original request, supported completed work, affected files, decisions, risks, and next step. Treat omitted tool results as unavailable evidence. Do not merge this Session with another one.
    ```
 
-   Stop if `ready_for_codex_handoff` is false or `forbidden_files.total` is not zero.
-7. On the Codex machine, map every manifest project to an existing local folder or its restored `projects/<key>/files` folder.
-8. Register each project through Codex Desktop's official open-project entry. Read [references/project-registration.md](references/project-registration.md) for Windows and macOS.
-9. Create one Codex task per selected manifest Session under its mapped project. Give the task the transcript path, source Session ID, project path, and this instruction:
+4. Verify that visible Codex task count equals selected Session count and every task is under the mapped project. Use [references/acceptance.md](references/acceptance.md).
 
-   ```text
-   Read this historical Claude transcript and current project files. Produce a concise handoff containing the original request, supported completed actions and replies, affected files, decisions, risks, and next step. Treat omitted tool-result bodies as unavailable evidence. Treat this as historical context, not a live Claude runtime. Do not merge it with another Session.
-   ```
+## Safety rules
 
-10. Verify that the number of visible Codex tasks equals the selected Session count and each task's project path equals the mapped project path.
+- Never inject external history into Codex SQLite, `session_index.jsonl`, or rollout files.
+- Never replace `~/.codex`, login state, configuration, installation identity, or existing tasks.
+- Preserve user/assistant text and safe tool/path summaries; omit full tool-result bodies that may contain secrets.
+- Exclude credentials, `.env`, private keys, browser storage, `.git`, dependencies, virtual environments, sockets, and runtime files.
+- Stop on malformed JSONL or multiple `cwd` values unless the user explicitly accepts the relevant recovery option shown by the script.
+- Keep Sessions separate. A combined summary is optional only after all individual tasks exist.
 
-## Non-negotiable rules
+## Limits
 
-- Prefer Codex task/thread tools when available. Otherwise open the project and create tasks through Codex Desktop.
-- Never inject external conversations directly into `state_*.sqlite`, `session_index.jsonl`, or rollout files as the default workflow.
-- Never replace `~/.codex`, authentication, configuration, installation ID, or existing Codex state.
-- Never silently merge Sessions. A summary task may be added only after all individual tasks exist.
-- Keep the Claude transcript as evidence. Let Codex summarize it; do not invent missing Claude replies.
-- Reopen projects through the official app entry even when their files already exist.
-
-## Acceptance
-
-Read [references/acceptance.md](references/acceptance.md) before declaring success. A file-only export is not a completed migration; the project and its individual tasks must be visible in Codex.
-
-## Common mistakes
-
-| Mistake | Required correction |
-|---|---|
-| Treating Claude's storage folder name as project identity | Use JSONL `cwd` |
-| Combining several Sessions into one task | Create one task per Session |
-| Claiming exact native chat restoration | Call it a handoff |
-| Editing Codex databases to force sidebar visibility | Use the official project-open and task-creation entries |
-| Copying the whole Claude home | Export only selected Session transcripts, filtered project files, and requested skills |
+This release handles local Claude Code on the same computer. It does not handle Claude Web/cloud-only history, reproduce native Claude chat bubbles, resume Claude model state, or automate Claude's GUI.

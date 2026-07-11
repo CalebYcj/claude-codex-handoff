@@ -586,6 +586,19 @@ class HandoffScriptsTest(unittest.TestCase):
         self.assertNotEqual(checksum_failed.returncode, 0)
         self.assertTrue(json.loads(checksum_failed.stdout)["checksum_errors"])
 
+    def test_public_docs_expose_bilingual_start_routes(self):
+        zh = (ROOT / "README.md").read_text(encoding="utf-8")
+        en = (ROOT / "README.en.md").read_text(encoding="utf-8")
+        skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
+
+        self.assertIn("[English](README.en.md)", zh)
+        self.assertIn("[中文](README.md)", en)
+        for text in (zh, en, skill):
+            self.assertIn("Automatic handoff", text)
+            self.assertIn("Claude-assisted handoff", text)
+        self.assertLess(len(zh), 6000)
+        self.assertLess(len(en), 6000)
+
 
 if __name__ == "__main__":
     unittest.main()
