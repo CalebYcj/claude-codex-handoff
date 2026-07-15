@@ -63,6 +63,10 @@ Codex 随后读取这些文件并完成接手。这个入口不要求 Codex 操�
 
 当前公开基线在 Windows 上使用两个真实 Claude Code 项目、四条独立 Session 验证：Codex 中出现两个项目，每个项目下保留两条独立接手任务，原有 Codex 数据未被替换。
 
+## For AI Agents（给 AI Agent）
+
+以 [SKILL.md](SKILL.md) 为执行真源。先提供 Automatic handoff 和 Claude-assisted handoff 两个入口；默认只读盘点并等待用户选择。按 JSONL `cwd` 归属项目，一条 Session 对应一条 Codex 任务，不要修改 Codex 数据库、登录状态或现有任务。
+
 ## 安装
 
 最简单的方式是把仓库链接直接交给 Codex。也可以把整个仓库放到：

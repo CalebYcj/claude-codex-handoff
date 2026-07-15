@@ -596,6 +596,8 @@ class HandoffScriptsTest(unittest.TestCase):
         for text in (zh, en, skill):
             self.assertIn("Automatic handoff", text)
             self.assertIn("Claude-assisted handoff", text)
+        for text in (zh, en):
+            self.assertIn("## For AI Agents", text)
         self.assertLess(len(zh), 6000)
         self.assertLess(len(en), 6000)
 

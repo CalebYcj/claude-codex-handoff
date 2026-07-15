@@ -63,6 +63,10 @@ Project ownership comes from the JSONL `cwd`, not the escaped Claude storage dir
 
 The current public baseline was validated on Windows with two real Claude Code projects and four independent Sessions. Codex showed two projects with two separate handoff tasks under each project, while preserving existing Codex data.
 
+## For AI Agents
+
+Treat [SKILL.md](SKILL.md) as the execution source of truth. Offer Automatic handoff and Claude-assisted handoff first; default to read-only inventory and wait for the user's selection. Map projects by JSONL `cwd`, create one Codex task per Session, and never modify Codex databases, authentication, or existing tasks.
+
 ## Install
 
 The simplest option is to give this repository URL directly to Codex. You can also place the repository at:
